@@ -1,0 +1,31 @@
+# Cloudflare Worker config. Edit the three lines marked  <-- EDIT, then deploy.
+name = "realot-build-bridge"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+GITHUB_OWNER = "YOUR-GITHUB-USERNAME"                 # <-- EDIT: owner of the build repo
+GITHUB_REPO  = "realot-builds"                         # <-- name of the build repo (private recommended)
+GITHUB_REF   = "main"                                  # branch that holds .github/workflows/build.yml
+WORKFLOW_FILE = "build.yml"
+# Sites allowed to call the service (comma separated, no trailing slash).
+ALLOWED_ORIGINS = "https://YOUR-EDITOR.pages.dev,http://localhost:5000"   # <-- EDIT: where your engine is hosted
+MAX_ZIP_MB = "90"          # largest game zip accepted (free Workers plan caps uploads at 100 MB)
+MAX_ACTIVE_JOBS = "4"      # builds allowed at once (protects your free GitHub Actions minutes)
+DONE_TTL_MIN = "15"        # sweeper deletes finished/failed jobs older than this
+STALE_TTL_MIN = "45"       # sweeper deletes ANY job older than this
+
+# Safety-net sweeper: runs every 15 minutes and deletes anything left on GitHub.
+[triggers]
+crons = ["*/15 * * * *"]
+
+# Optional per-IP rate limit (uncomment to enable; code works without it).
+# [[ratelimits]]
+# name = "RATE_LIMITER"
+# namespace_id = "1001"
+# simple = { limit = 30, period = 60 }
+
+# Secrets (NOT stored in this file) — set with:
+#   npx wrangler secret put GITHUB_TOKEN
+#   npx wrangler secret put KEY_SIGNING_SECRET
+# Optional:  npx wrangler secret put SERVICE_API_KEY   (a permanent key for your own tools)
