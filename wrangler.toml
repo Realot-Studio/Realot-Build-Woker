@@ -9,7 +9,7 @@ GITHUB_REPO  = "Realot-Build"                         # <-- name of the build re
 GITHUB_REF   = "main"                                  # branch that holds .github/workflows/build.yml
 WORKFLOW_FILE = "build.yml"
 # Sites allowed to call the service (comma separated, no trailing slash).
-ALLOWED_ORIGINS = "realot-hub.page.dev"   # <-- EDIT: where your engine is hosted
+ALLOWED_ORIGINS = "https://realot-studio.github.io/Realot-Hub"   # <-- EDIT: where your engine is hosted
 MAX_ZIP_MB = "99"          # largest game zip accepted (free Workers plan caps uploads at 100 MB)
 MAX_ACTIVE_JOBS = "4"      # builds allowed at once (protects your free GitHub Actions minutes)
 DONE_TTL_MIN = "15"        # sweeper deletes finished/failed jobs older than this
