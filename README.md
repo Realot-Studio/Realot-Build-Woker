@@ -1,5 +1,8 @@
 # Realot build bridge (Cloudflare Worker)
 
+Pre-filled for: Worker `realot-build-woker`, GitHub repo `Realot-Studio/Realot-Build-Woker`.
+The editor also runs this check itself: the Export window shows a red "Setup problem" box with the fix.
+
 Receives the game ZIP from the editor, hands it to GitHub Actions, and returns
 the finished APK / Linux AppImage. No database, no storage bucket, no paid plan.
 Do the GitHub repo setup first (see that package's README) so you have
@@ -22,7 +25,7 @@ npx wrangler login
    ```
 3. `npx wrangler deploy` — it prints your URL, like
    `https://realot-build-bridge.<you>.workers.dev`.
-4. Open `<that URL>/api/healthz` — you should see `{"ok":true,"configured":true}`.
+4. Open `<that URL>/api/healthz?deep=1` — this checks everything (your GitHub token, repo, write access, workflow file, allowed site) and lists any problem in plain English. You want `"ok":true`.
 
 ### Deploy without the command line
 Cloudflare dashboard → Workers & Pages → Create → Worker → paste `src/index.js`

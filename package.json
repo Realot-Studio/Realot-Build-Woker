@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Cloudflare Worker that sends Realot game builds to GitHub Actions and returns the APK / Linux AppImage.",
   "scripts": {
-    "test": "node --test test/worker.test.mjs",
+    "test": "node --test test/worker.test.mjs test/diagnose.test.mjs",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy"
   },

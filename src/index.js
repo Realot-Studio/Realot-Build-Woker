@@ -101,7 +101,23 @@ function parseOrigins(env) {
 function originAllowed(origin, env) {
   const list = parseOrigins(env);
   if (list.includes("*")) return true;
-  return !!origin && list.includes(origin);
+  if (!origin) return false;
+  if (list.includes(origin)) return true;
+  // wildcard entries such as  https://*.pages.dev
+  return list.some((entry) => {
+    const m = /^(https?:\/\/)\*\.([^/*]+)$/.exec(entry);
+    if (!m) return false;
+    try {
+      const u = new URL(origin);
+      return (u.protocol + "//") === m[1] && u.hostname.endsWith("." + m[2]) && !u.port;
+    } catch (_) {
+      return false;
+    }
+  });
+}
+
+function originProblem(origin) {
+  return "This site (" + (origin || "unknown origin") + ") is not in ALLOWED_ORIGINS. Add exactly that address to the ALLOWED_ORIGINS variable in the Cloudflare Worker and deploy again.";
 }
 
 function corsHeaders(request, env) {
@@ -123,6 +139,24 @@ function json(data, status, cors, extra = {}) {
     status,
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...cors, ...extra },
   });
+}
+
+/** Plain-English explanation of a failed GitHub call, so problems are easy to fix. */
+function explainGitHub(env, status, doing) {
+  const repo = env.GITHUB_OWNER + "/" + env.GITHUB_REPO;
+  if (status === 401) {
+    return "GitHub rejected the token (401) while " + doing + ". The GITHUB_TOKEN secret in Cloudflare is wrong, expired or revoked. Create a new fine-grained token and update that secret.";
+  }
+  if (status === 403) {
+    return "GitHub refused (403) while " + doing + ". The token needs 'Contents: Read and write' and 'Actions: Read and write' on " + repo + " (or GitHub's rate limit was hit; wait a few minutes).";
+  }
+  if (status === 404) {
+    return "GitHub says 'not found' (404) while " + doing + ". Check GITHUB_OWNER / GITHUB_REPO (now " + repo + "), that the token was given access to that repo, and that .github/workflows/" + (env.WORKFLOW_FILE || "build.yml") + " exists on the " + (env.GITHUB_REF || "main") + " branch.";
+  }
+  if (status === 422) {
+    return "GitHub rejected the request (422) while " + doing + ". The workflow file may be missing its 'workflow_dispatch' trigger, or the branch name in GITHUB_REF is wrong.";
+  }
+  return "GitHub returned an error (" + status + ") while " + doing + ".";
 }
 
 class HttpError extends Error {
@@ -173,8 +207,7 @@ async function gh(env, path, init = {}, base = GH_API) {
 async function ghJson(env, path, init) {
   const res = await gh(env, path, init);
   if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new HttpError(502, "GitHub " + res.status + " on " + (init && init.method || "GET") + " " + path.split("?")[0] + ": " + text.slice(0, 200));
+    throw new HttpError(502, explainGitHub(env, res.status, (init && init.method === "POST" ? "creating the job" : "reading the build repo")));
   }
   return res.status === 204 ? null : res.json();
 }
@@ -190,7 +223,7 @@ async function getJobRelease(env, id) {
   if (!parsed) return null;
   const res = await gh(env, repoPath(env) + "/releases/" + parsed.releaseId);
   if (res.status === 404) return null;
-  if (!res.ok) throw new HttpError(502, "GitHub " + res.status + " while reading the job.");
+  if (!res.ok) throw new HttpError(502, explainGitHub(env, res.status, "reading the job"));
   const rel = await res.json();
   if (rel.name !== "job-" + parsed.rand || rel.draft !== true) return null;
   return rel;
@@ -211,7 +244,7 @@ function outputAsset(rel) {
 
 async function deleteRelease(env, releaseId) {
   const res = await gh(env, repoPath(env) + "/releases/" + releaseId, { method: "DELETE" });
-  if (!res.ok && res.status !== 404) throw new HttpError(502, "Could not delete the job (" + res.status + ").");
+  if (!res.ok && res.status !== 404) throw new HttpError(502, explainGitHub(env, res.status, "deleting the job"));
 }
 
 async function findRun(env, jobId) {
@@ -307,7 +340,7 @@ async function getStatus(env, id) {
 
 async function handleKeys(request, env, cors) {
   const origin = request.headers.get("Origin");
-  if (!originAllowed(origin, env)) throw new HttpError(403, "This site is not allowed to use the build service.");
+  if (!originAllowed(origin, env)) throw new HttpError(403, originProblem(origin));
   await rateLimit(request, env);
   return json(await issueKey(env), 200, cors);
 }
@@ -326,7 +359,7 @@ async function listJobReleases(env) {
 
 async function handleCreateBuild(request, env, ctx, cors) {
   const origin = request.headers.get("Origin");
-  if (!originAllowed(origin, env)) throw new HttpError(403, "This site is not allowed to use the build service.");
+  if (!originAllowed(origin, env)) throw new HttpError(403, originProblem(origin));
   await rateLimit(request, env);
 
   const url = new URL(request.url);
@@ -371,7 +404,7 @@ async function handleCreateBuild(request, env, ctx, cors) {
       { method: "POST", headers: { "Content-Type": "application/zip", "Content-Length": String(length) }, body: request.body },
       GH_UPLOADS
     );
-    if (!up.ok) throw new HttpError(502, "GitHub refused the upload (" + up.status + ").");
+    if (!up.ok) throw new HttpError(502, explainGitHub(env, up.status, "uploading your game"));
     const asset = await up.json();
 
     const dispatch = await gh(
@@ -386,8 +419,7 @@ async function handleCreateBuild(request, env, ctx, cors) {
       }
     );
     if (dispatch.status !== 204 && dispatch.status !== 200) {
-      const text = await dispatch.text().catch(() => "");
-      throw new HttpError(502, "Could not start the GitHub build (" + dispatch.status + "). " + text.slice(0, 160));
+      throw new HttpError(502, explainGitHub(env, dispatch.status, "starting the build"));
     }
   } catch (err) {
     ctx.waitUntil(deleteRelease(env, rel.id).catch(() => {}));
@@ -417,7 +449,7 @@ async function handleDownload(env, id, cors) {
     // The signed storage URL must be fetched WITHOUT our token.
     file = await fetch(first.headers.get("Location"));
   }
-  if (!file.ok) throw new HttpError(502, "Could not fetch the build from GitHub (" + file.status + ").");
+  if (!file.ok) throw new HttpError(502, explainGitHub(env, file.status, "fetching the finished build"));
 
   const target = TARGETS[body.target] || TARGETS.android;
   const headers = {
@@ -447,6 +479,99 @@ async function wipeJob(env, id, ctx) {
   if (run) ctx.waitUntil(deleteRun(env, run.id));
 }
 
+// ------------------------------------------------------------- diagnostics
+
+function missingConfig(env) {
+  return ["GITHUB_TOKEN", "GITHUB_OWNER", "GITHUB_REPO", "KEY_SIGNING_SECRET"].filter((k) => !env[k]);
+}
+
+let diagCache = null;
+function resetDiagCache() {
+  diagCache = null;
+}
+
+/**
+ * Checks everything a build needs and explains each problem in plain English:
+ * settings present, token valid, repo reachable, write access, workflow file,
+ * Actions permission, and that this caller's site is allowed.
+ */
+async function diagnose(env, request) {
+  const origin = request.headers.get("Origin");
+  const checks = [];
+  const add = (name, ok, message) => checks.push({ name, ok, message });
+
+  const missing = missingConfig(env);
+  if (missing.length) {
+    add("Cloudflare settings", false, "Missing in the Worker's Variables and Secrets: " + missing.join(", ") + ".");
+    return { ok: false, checks, problems: checks.filter((c) => !c.ok).map((c) => c.message) };
+  }
+  add("Cloudflare settings", true, "All required settings are present.");
+
+  if (origin) {
+    add("This site is allowed", originAllowed(origin, env), originAllowed(origin, env) ? origin + " is allowed." : originProblem(origin));
+  }
+
+  // GitHub is only asked at most every 20 s, however often the editor checks.
+  if (diagCache && Date.now() - diagCache.at < 20000) {
+    const all = checks.concat(diagCache.checks);
+    return { ok: all.every((c) => c.ok), checks: all, problems: all.filter((c) => !c.ok).map((c) => c.message) };
+  }
+  const gh_ = [];
+  const addG = (name, ok, message) => gh_.push({ name, ok, message });
+
+  try {
+    const repoRes = await gh(env, repoPath(env));
+    if (!repoRes.ok) {
+      addG("GitHub token and repo", false, explainGitHub(env, repoRes.status, "opening the build repo"));
+    } else {
+      const repo = await repoRes.json();
+      addG("GitHub token and repo", true, "Token works and " + repo.full_name + " is reachable" + (repo.private ? " (private)." : " (PUBLIC: consider making it private)."));
+      if (repo.permissions && repo.permissions.push === false) {
+        addG("Write access", false, "The token can read " + repo.full_name + " but cannot write. Give it 'Contents: Read and write'.");
+      } else {
+        // A real write test: create and delete an empty draft release.
+        const t = await gh(env, repoPath(env) + "/releases", {
+          method: "POST",
+          body: JSON.stringify({ tag_name: "job-healthcheck", name: "job-healthcheck", draft: true, body: "{}" }),
+        });
+        if (t.ok) {
+          const rel = await t.json();
+          await gh(env, repoPath(env) + "/releases/" + rel.id, { method: "DELETE" }).catch(() => {});
+          addG("Contents write permission", true, "The token can create and delete releases.");
+        } else {
+          addG("Contents write permission", false, explainGitHub(env, t.status, "creating a test release") + " (Contents: Read and write is required.)");
+        }
+      }
+      const wf = await gh(env, repoPath(env) + "/actions/workflows/" + encodeURIComponent(env.WORKFLOW_FILE || "build.yml"));
+      if (wf.ok) {
+        addG("Build workflow", true, (env.WORKFLOW_FILE || "build.yml") + " is in the repo.");
+        const runs = await gh(env, repoPath(env) + "/actions/runs?per_page=1");
+        addG(
+          "Actions permission",
+          runs.ok,
+          runs.ok ? "The token can use GitHub Actions." : explainGitHub(env, runs.status, "reading Actions") + " (Actions: Read and write is required.)"
+        );
+      } else {
+        addG(
+          "Build workflow",
+          false,
+          wf.status === 404
+            ? (env.WORKFLOW_FILE || "build.yml") + " was not found in " + env.GITHUB_OWNER + "/" + env.GITHUB_REPO + ". Upload the file .github/workflows/build.yml to the repo (on the default branch)."
+            : explainGitHub(env, wf.status, "looking for the build workflow")
+        );
+      }
+      if (repo.default_branch && (env.GITHUB_REF || "main") !== repo.default_branch) {
+        addG("Branch", false, "GITHUB_REF is '" + (env.GITHUB_REF || "main") + "' but the repo's default branch is '" + repo.default_branch + "'. Change GITHUB_REF to match.");
+      }
+    }
+  } catch (err) {
+    addG("GitHub reachable", false, "Could not reach GitHub from the Worker (" + (err && err.message || "network error") + ").");
+  }
+  diagCache = { at: Date.now(), checks: gh_ };
+  const all = checks.concat(gh_);
+  return { ok: all.every((c) => c.ok), checks: all, problems: all.filter((c) => !c.ok).map((c) => c.message) };
+}
+
 // ------------------------------------------------------------------- entry
 
 async function route(request, env, ctx, cors) {
@@ -455,11 +580,15 @@ async function route(request, env, ctx, cors) {
   const method = request.method;
 
   if (path === "/" || path === "/api/healthz") {
-    const configured = !!(env.GITHUB_TOKEN && env.GITHUB_OWNER && env.GITHUB_REPO && env.KEY_SIGNING_SECRET);
-    return json({ ok: true, configured }, 200, cors);
+    const missing = missingConfig(env);
+    if (url.searchParams.get("deep") === "1") {
+      return json(await diagnose(env, request), 200, cors);
+    }
+    return json({ ok: missing.length === 0, configured: missing.length === 0, missing }, 200, cors);
   }
-  if (!(env.GITHUB_TOKEN && env.GITHUB_OWNER && env.GITHUB_REPO && env.KEY_SIGNING_SECRET)) {
-    throw new HttpError(500, "The build service is not configured yet (missing GITHUB_TOKEN / GITHUB_OWNER / GITHUB_REPO / KEY_SIGNING_SECRET).");
+  const missingNow = missingConfig(env);
+  if (missingNow.length) {
+    throw new HttpError(500, "The build service is not configured yet. Missing in Cloudflare: " + missingNow.join(", ") + ".");
   }
 
   if (path === "/api/v1/keys" && method === "POST") return handleKeys(request, env, cors);
@@ -547,4 +676,4 @@ export default {
 };
 
 // exported for tests
-export { cleanTitle, keyIsValid, issueKey, parseJobId };
+export { cleanTitle, keyIsValid, issueKey, parseJobId, diagnose, originAllowed, resetDiagCache };

@@ -85,7 +85,7 @@ test("health + CORS + auth", async () => {
   const gh = fakeGithub();
   try {
   const h = await call("/api/healthz");
-  assert.deepEqual(await h.json(), { ok: true, configured: true });
+  assert.deepEqual(await h.json(), { ok: true, configured: true, missing: [] });
   const pre = await call("/api/v1/build", { method: "OPTIONS", headers: ORIGIN });
   assert.equal(pre.status, 204);
   assert.equal(pre.headers.get("Access-Control-Allow-Origin"), ORIGIN.Origin);
